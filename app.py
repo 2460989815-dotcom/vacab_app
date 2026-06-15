@@ -482,19 +482,10 @@ def api_calendar(nid):
 
 # ============== 数据可视化 ==============
 
-def _stats_where(nid):
-    """nid=0 表示全部生词本"""
-    if nid == 0:
-        return '', ()
-    return ' AND notebook_id=%s', (nid,)
-
-
 @app.route('/api/visual/overview')
 def api_visual_overview():
     """总览数字: 总词数 / 已掌握 / 学习中 / 新词 / 平均熟练度 / 累计答对答错 / 连续打卡"""
     nid = int(request.args.get('notebook_id', 0))
-    where, params = _stats_where(nid)
-    base_sql = f"SELECT 1=1 {where}"  # 占位
 
     if nid == 0:
         sums = db.query_one(
