@@ -1,0 +1,252 @@
+{% extends "base.html" %}
+{% set active='notebook' %}
+{% block title %}生词本{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h1>📚 我的生词本</h1>
+    <p style="color:#777;margin-bottom:14px;">支持创建多个命名生词本,每个生词本中的单词都来自有道云,并独立设置每日新词与复习上限。</p>
+    <h2 style="margin-top:14px;">新建生词本</h2>
+    <div class="form-row">
+        <input type="text" id="nbName" placeholder="名称,如:六级核心 / 雅思高频">
+        <input type="text" id="nbDesc" placeholder="备注(可选)">
+        <button onclick="createNotebook()">创建</button>
+    </div>
+
+    <h2 style="margin-top:20px;">生词本列表</h2>
+    <div id="nbList" class="group-list"></div>
+</div>
+
+<div class="card" id="wordCard" style="display:none;">
+    <h2 id="curTitle">单词列表</h2>
+    <div class="form-row" style="margin-top:10px;">
+        <input type="text" id="quickAdd" placeholder="直接输入单词,回车从有道云加入到当前生词本">
+        <button onclick="quickAdd()">加入</button>
+    </div>
+    <div id="wordList" class="word-list"></div>
+</div>
+
+<!-- 设置弹窗 -->
+<div id="editModal" class="modal-mask" style="display:none;" onclick="if(event.target===this) closeEdit()">
+    <div class="modal">
+        <h2 style="margin-bottom:14px;">⚙️ 生词本设置</h2>
+        <div class="modal-row">
+            <label>名称</label>
+            <input type="text" id="editName">
+        </div>
+        <div class="modal-row">
+            <label>备注</label>
+            <input type="text" id="editDesc" placeholder="可选">
+        </div>
+        <div class="modal-row">
+            <label>每日新词数</label>
+            <input type="number" id="editDailyNew" min="0" max="500">
+            <span class="modal-hint">每天最多学多少个新词(0-500)</span>
+        </div>
+        <div class="modal-row">
+            <label>每日复习数</label>
+            <input type="number" id="editDailyReview" min="0" max="2000">
+            <span class="modal-hint">每天最多复习多少次(0-2000)</span>
+        </div>
+        <div style="text-align:right;margin-top:18px;">
+            <button class="secondary" onclick="closeEdit()">取消</button>
+            <button onclick="saveEdit()">保存</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block script %}
+<script>
+let notebooks = [];
+let currentNb = null;
+
+const STATUS_LABEL = { NEW: '新词', LEARNING: '学习中', REVIEW: '复习中', MASTERED: '已掌握' };
+
+async function loadNotebooks() {
+    notebooks = await fetchNotebooks();
+    renderNotebooks();
+}
+
+function renderNotebooks() {
+    if (!notebooks.length) {
+        document.getElementById('nbList').innerHTML = '<p class="empty">还没有生词本,先创建一个吧</p>';
+        return;
+    }
+    document.getElementById('nbList').innerHTML = notebooks.map(n => {
+        const masteredPct = n.word_count ? Math.round(n.mastered_count * 100 / n.word_count) : 0;
+        return `
+        <div class="group-card ${currentNb && currentNb.id===n.id?'selected':''}" onclick="viewNotebook(${n.id})">
+            <h3>${n.name}</h3>
+            <div class="desc">${n.description || '—'}</div>
+            <div class="stats">
+                共 ${n.word_count} 词 · 已掌握 ${n.mastered_count} (${masteredPct}%)
+            </div>
+            <div class="mini-bar"><div class="mini-fill" style="width:${masteredPct}%"></div></div>
+            <div class="stats" style="font-size:12px;margin-top:6px;">
+                📌 待学新词 ${n.new_count} · 待复习 ${n.due_count}
+            </div>
+            <div class="stats" style="font-size:12px;color:#888;">
+                每日 +${n.daily_new} 复习 ${n.daily_review}
+            </div>
+            <div class="actions">
+                <button onclick="event.stopPropagation(); goReview(${n.id})">背诵</button>
+                <button class="secondary" onclick="event.stopPropagation(); editNotebook(${n.id})">设置</button>
+                <button class="danger" onclick="event.stopPropagation(); delNotebook(${n.id})">删除</button>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+async function createNotebook() {
+    const name = document.getElementById('nbName').value.trim();
+    const desc = document.getElementById('nbDesc').value.trim();
+    if (!name) { showToast('请输入生词本名称', 'error'); return; }
+    const r = await api('/api/notebooks', { method: 'POST', body: JSON.stringify({ name, description: desc }) });
+    if (r.success) {
+        document.getElementById('nbName').value = '';
+        document.getElementById('nbDesc').value = '';
+        showToast(`✅ 已创建生词本「${name}」`, 'success');
+        loadNotebooks();
+    } else {
+        showToast('❌ ' + (r.message || '创建失败'), 'error');
+    }
+}
+
+async function editNotebook(id) {
+    const nb = notebooks.find(n => n.id === id);
+    if (!nb) return;
+    document.getElementById('editName').value = nb.name;
+    document.getElementById('editDesc').value = nb.description || '';
+    document.getElementById('editDailyNew').value = nb.daily_new;
+    document.getElementById('editDailyReview').value = nb.daily_review;
+    document.getElementById('editModal').dataset.nbId = id;
+    document.getElementById('editModal').style.display = 'flex';
+}
+
+function closeEdit() {
+    document.getElementById('editModal').style.display = 'none';
+}
+
+async function saveEdit() {
+    const id = parseInt(document.getElementById('editModal').dataset.nbId);
+    const name = document.getElementById('editName').value.trim();
+    const desc = document.getElementById('editDesc').value.trim();
+    const dailyNew = parseInt(document.getElementById('editDailyNew').value || 0);
+    const dailyReview = parseInt(document.getElementById('editDailyReview').value || 0);
+    if (!name) { showToast('名称不能为空', 'error'); return; }
+    if (isNaN(dailyNew) || dailyNew < 0) { showToast('每日新词数无效', 'error'); return; }
+    if (isNaN(dailyReview) || dailyReview < 0) { showToast('每日复习数无效', 'error'); return; }
+    const r = await api('/api/notebooks/' + id, {
+        method: 'PUT',
+        body: JSON.stringify({
+            name, description: desc,
+            daily_new: dailyNew, daily_review: dailyReview
+        })
+    });
+    if (r.success) {
+        showToast(`✅ 已保存:每日新词 ${dailyNew} · 复习 ${dailyReview}`, 'success');
+        closeEdit();
+        if (currentNb && currentNb.id === id) currentNb.name = name;
+        loadNotebooks();
+    } else {
+        showToast('❌ ' + (r.message || '保存失败'), 'error');
+    }
+}
+
+async function delNotebook(id) {
+    if (!confirm('确认删除该生词本及其全部单词?')) return;
+    const r = await api('/api/notebooks/' + id, { method: 'DELETE' });
+    if (r.success) {
+        if (currentNb && currentNb.id === id) {
+            currentNb = null;
+            document.getElementById('wordCard').style.display = 'none';
+        }
+        showToast('🗑 已删除', 'success');
+        loadNotebooks();
+    }
+}
+
+async function viewNotebook(id) {
+    const nb = notebooks.find(n => n.id === id);
+    currentNb = nb;
+    document.getElementById('curTitle').textContent = `📖 ${nb.name}`;
+    document.getElementById('wordCard').style.display = 'block';
+    renderNotebooks();
+    await loadWords();
+}
+
+async function loadWords() {
+    if (!currentNb) return;
+    const r = await api(`/api/notebooks/${currentNb.id}/words`);
+    const list = r.success ? r.data : [];
+    if (!list.length) {
+        document.getElementById('wordList').innerHTML = '<p class="empty">该生词本暂无单词</p>';
+        return;
+    }
+    document.getElementById('wordList').innerHTML = list.map(w => {
+        const ph = [];
+        if (w.uk_phonetic) ph.push(`英${w.uk_phonetic}`);
+        if (w.us_phonetic) ph.push(`美${w.us_phonetic}`);
+        const phStr = ph.join(' ') || w.phonetic || '';
+        const stars = '★'.repeat(w.proficiency) + '☆'.repeat(5 - w.proficiency);
+        const statusClass = (w.status || 'NEW').toLowerCase();
+        const next = w.next_review_at ? `下次复习 ${w.next_review_at}` : '尚未学习';
+        return `
+        <div class="word-item">
+            <div class="info" style="flex:1;">
+                <div>
+                    <span class="w">${w.word}</span><span class="p">${phStr}</span>
+                    <span class="tag tag-${statusClass}">${STATUS_LABEL[w.status] || '新词'}</span>
+                    <span class="tag tag-prof">${stars}</span>
+                </div>
+                <div class="m">${w.meaning.replace(/\n/g, ' / ')}</div>
+                <div style="color:#aaa;font-size:12px;margin-top:3px;">
+                    ${next} · 复习 ${w.review_count} 次 · 对 ${w.correct_count} / 错 ${w.wrong_count}
+                </div>
+            </div>
+            <div>
+                <button class="danger" onclick="removeWord(${w.id})">移除</button>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+async function quickAdd() {
+    if (!currentNb) return;
+    const word = document.getElementById('quickAdd').value.trim();
+    if (!word) return;
+    const btn = document.querySelector('#wordCard .form-row button');
+    if (btn) { btn.disabled = true; btn.textContent = '加入中...'; }
+    const r = await api(`/api/notebooks/${currentNb.id}/words`, {
+        method: 'POST', body: JSON.stringify({ word })
+    });
+    if (btn) { btn.disabled = false; btn.textContent = '加入'; }
+    if (r.success) {
+        showToast(`✅ 已加入「${currentNb.name}」:${word}`, 'success');
+        document.getElementById('quickAdd').value = '';
+        loadWords();
+        loadNotebooks();
+    } else {
+        showToast('❌ ' + (r.message || '失败'), 'error');
+    }
+}
+
+async function removeWord(wid) {
+    if (!confirm('确认从生词本移除该单词?')) return;
+    await api('/api/words/' + wid, { method: 'DELETE' });
+    loadWords();
+    loadNotebooks();
+}
+
+function goReview(nid) {
+    location.href = '/review?notebook_id=' + nid;
+}
+
+document.getElementById('quickAdd').addEventListener('keydown', e => {
+    if (e.key === 'Enter') quickAdd();
+});
+
+loadNotebooks();
+</script>
+{% endblock %}

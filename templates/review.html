@@ -1,0 +1,262 @@
+{% extends "base.html" %}
+{% set active='review' %}
+{% block title %}背诵{% endblock %}
+
+{% block content %}
+<div class="card" id="setupCard">
+    <h1>🎯 今日背诵</h1>
+    <div class="form-row" style="align-items:center;">
+        <label style="color:#555;">选择生词本:</label>
+        <select id="nbSelect" style="flex:1;padding:10px;border:1px solid #ddd;border-radius:6px;" onchange="loadToday()"></select>
+        <button class="secondary" onclick="openQuotaEdit()">⚙ 修改每日量</button>
+    </div>
+
+    <div id="todayInfo" class="today-info"></div>
+
+    <div style="text-align:center;margin-top:18px;">
+        <button class="big" onclick="startReview()" id="startBtn" disabled>开始背诵</button>
+    </div>
+
+    <p style="color:#999;margin-top:14px;font-size:13px;text-align:center;">
+        快捷键:空格=显示释义 &nbsp; 1=不认识 &nbsp; 2=模糊 &nbsp; 3=认识
+    </p>
+</div>
+
+<div id="reviewArea" style="display:none;">
+    <div class="review-header">
+        <div class="prog-bar"><div class="prog-fill" id="progFill"></div></div>
+        <div class="prog-text" id="progText"></div>
+    </div>
+
+    <div class="flashcard" id="flashcard" onclick="reveal()"></div>
+
+    <div class="review-actions" id="actionBar">
+        <button class="action-btn unknown" onclick="submitAction('unknown')">
+            <div class="action-title">😟 不认识</div>
+            <div class="action-sub">熟练度归零</div>
+        </button>
+        <button class="action-btn vague" onclick="submitAction('vague')">
+            <div class="action-title">🤔 模糊</div>
+            <div class="action-sub">短暂后再见</div>
+        </button>
+        <button class="action-btn know" onclick="submitAction('know')">
+            <div class="action-title">😀 认识</div>
+            <div class="action-sub">熟练度+1</div>
+        </button>
+    </div>
+    <p style="color:#fff;text-align:center;margin-top:8px;font-size:13px;opacity:0.85;">点击卡片或按空格显示释义</p>
+</div>
+
+<div id="doneCard" class="card" style="display:none;text-align:center;">
+    <h1 style="color:#27ae60;">🎉 今日任务完成!</h1>
+    <p id="doneSummary" style="margin:14px 0;color:#555;font-size:16px;"></p>
+    <button onclick="location.reload()">重新加载</button>
+</div>
+
+<!-- 修改每日量弹窗 -->
+<div id="quotaModal" class="modal-mask" style="display:none;" onclick="if(event.target===this) closeQuotaEdit()">
+    <div class="modal">
+        <h2 style="margin-bottom:14px;">⚙️ 调整每日量</h2>
+        <p style="color:#888;font-size:13px;margin-bottom:14px;" id="quotaTitle"></p>
+        <div class="modal-row">
+            <label>每日新词数</label>
+            <input type="number" id="qDailyNew" min="0" max="500">
+            <span class="modal-hint">每天最多学多少个新词(建议 10-30)</span>
+        </div>
+        <div class="modal-row">
+            <label>每日复习数</label>
+            <input type="number" id="qDailyReview" min="0" max="2000">
+            <span class="modal-hint">每天最多复习多少次(建议 50-200)</span>
+        </div>
+        <div style="text-align:right;margin-top:18px;">
+            <button class="secondary" onclick="closeQuotaEdit()">取消</button>
+            <button onclick="saveQuota()">保存并刷新</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block script %}
+<script>
+let notebooks = [];
+let queue = [];          // 背诵队列
+let idx = 0;
+let revealed = false;
+let stats = { know: 0, vague: 0, unknown: 0 };
+let currentToday = null;
+
+async function init() {
+    notebooks = await fetchNotebooks();
+    const sel = document.getElementById('nbSelect');
+    sel.innerHTML = notebooks.map(n => `<option value="${n.id}">${n.name}</option>`).join('');
+    const params = new URLSearchParams(location.search);
+    const pre = params.get('notebook_id');
+    if (pre) sel.value = pre;
+    if (notebooks.length) loadToday();
+}
+
+async function loadToday() {
+    const nid = document.getElementById('nbSelect').value;
+    if (!nid) return;
+    const r = await api(`/api/notebooks/${nid}/today`);
+    if (!r.success) { showToast(r.message, 'error'); return; }
+    currentToday = r.data;
+    const d = r.data;
+    const totalToday = d.remaining.new + d.remaining.review;
+    document.getElementById('startBtn').disabled = totalToday === 0;
+
+    document.getElementById('todayInfo').innerHTML = `
+        <div class="info-grid">
+            <div class="info-box new"><div class="big-num">${d.remaining.new}</div><div>待学新词</div></div>
+            <div class="info-box review"><div class="big-num">${d.remaining.review}</div><div>待复习</div></div>
+            <div class="info-box mastered"><div class="big-num">${d.summary.mastered || 0}</div><div>已掌握</div></div>
+            <div class="info-box total"><div class="big-num">${d.summary.total || 0}</div><div>总单词</div></div>
+        </div>
+        <div class="quota-info">
+            今日限额:新词 ${d.today_log.new_count}/${d.notebook.daily_new} · 复习 ${d.today_log.review_count}/${d.notebook.daily_review}
+            &nbsp;|&nbsp; 答对 ${d.today_log.correct_count} · 答错 ${d.today_log.wrong_count}
+        </div>
+        ${totalToday === 0 ? '<p style="color:#27ae60;text-align:center;margin-top:14px;font-size:16px;">🎉 今日任务已完成!</p>' : ''}
+    `;
+}
+
+function startReview() {
+    if (!currentToday) return;
+    // 复习优先(到期的更紧迫),然后才是新词,新词内部随机
+    const review = [...currentToday.review_words];
+    const news = [...currentToday.new_words].sort(() => Math.random() - 0.5);
+    queue = [...review, ...news];
+    idx = 0;
+    stats = { know: 0, vague: 0, unknown: 0 };
+    if (!queue.length) return;
+    document.getElementById('setupCard').style.display = 'none';
+    document.getElementById('reviewArea').style.display = 'block';
+    renderCard();
+}
+
+function renderCard() {
+    const w = queue[idx];
+    revealed = false;
+    const pct = (idx / queue.length) * 100;
+    document.getElementById('progFill').style.width = pct + '%';
+    const cc = w.consecutive_correct || 0;
+    document.getElementById('progText').innerHTML =
+        `${idx + 1} / ${queue.length} &nbsp;
+         <span class="tag tag-${w.status.toLowerCase()}">${w.status === 'NEW' ? '新词' : (w.status === 'MASTERED' ? '已掌握' : '复习')}</span>
+         <span class="tag tag-prof">熟练度 ${'★'.repeat(w.proficiency)}${'☆'.repeat(5 - w.proficiency)}</span>
+         <span class="tag tag-cc">连对 ${cc}/2</span>`;
+    const ph = [];
+    if (w.uk_phonetic) ph.push(`英${w.uk_phonetic}`);
+    if (w.us_phonetic) ph.push(`美${w.us_phonetic}`);
+    document.getElementById('flashcard').innerHTML = `
+        <div class="word">${w.word}</div>
+        <div class="phonetic">${ph.join(' &nbsp; ') || w.phonetic || ''}</div>
+        <div class="hint">点击卡片 / 空格 显示释义</div>
+    `;
+}
+
+function reveal() {
+    if (revealed) return;
+    revealed = true;
+    const w = queue[idx];
+    const ph = [];
+    if (w.uk_phonetic) ph.push(`英${w.uk_phonetic}`);
+    if (w.us_phonetic) ph.push(`美${w.us_phonetic}`);
+    document.getElementById('flashcard').innerHTML = `
+        <div class="word">${w.word}</div>
+        <div class="phonetic">${ph.join(' &nbsp; ') || w.phonetic || ''}</div>
+        <div class="meaning">${w.meaning}</div>
+        ${w.example ? `<div class="example">${w.example}</div>` : ''}
+    `;
+}
+
+async function submitAction(action) {
+    if (!revealed) reveal();
+    const w = queue[idx];
+    stats[action]++;
+    const r = await api(`/api/words/${w.id}/study`, {
+        method: 'POST', body: JSON.stringify({ action })
+    });
+    if (!r.success) { showToast(r.message, 'error'); return; }
+
+    // 同步更新队列里这个词的最新状态(以便后面再遇到时显示)
+    Object.assign(w, {
+        proficiency: r.data.proficiency,
+        consecutive_correct: r.data.consecutive_correct,
+        status: r.data.status
+    });
+
+    // 提示
+    let tip;
+    if (action === 'know') {
+        if (r.data.mastered) tip = `🎉 已掌握 (连对 ${r.data.consecutive_correct}/${r.data.required_correct})`;
+        else tip = `✓ 熟练度 ${r.data.proficiency} · 连对 ${r.data.consecutive_correct}/${r.data.required_correct}`;
+    } else if (action === 'vague') {
+        tip = '记下了,稍后再见 (连对清零)';
+    } else {
+        tip = '记错了,本轮稍后会再练一次';
+    }
+    showToast(tip, action === 'unknown' ? 'error' : 'success', 1500);
+
+    // 若答错,把这个词重新加到队列末尾,本轮还要再练
+    if (r.data.should_repeat) {
+        queue.push({ ...w });
+    }
+
+    idx++;
+    if (idx >= queue.length) {
+        finish();
+    } else {
+        renderCard();
+    }
+}
+
+function finish() {
+    document.getElementById('reviewArea').style.display = 'none';
+    document.getElementById('doneCard').style.display = 'block';
+    document.getElementById('doneSummary').innerHTML =
+        `本次共背诵 <b>${queue.length}</b> 个单词:认识 <b>${stats.know}</b>,模糊 <b>${stats.vague}</b>,不认识 <b>${stats.unknown}</b>`;
+}
+
+document.addEventListener('keydown', e => {
+    if (document.getElementById('reviewArea').style.display === 'none') return;
+    if (e.key === ' ') { e.preventDefault(); reveal(); }
+    else if (e.key === '1') submitAction('unknown');
+    else if (e.key === '2') submitAction('vague');
+    else if (e.key === '3') submitAction('know');
+});
+
+function openQuotaEdit() {
+    if (!currentToday) { showToast('请先选择生词本', 'error'); return; }
+    document.getElementById('quotaTitle').textContent = `当前生词本:${currentToday.notebook.name}`;
+    document.getElementById('qDailyNew').value = currentToday.notebook.daily_new;
+    document.getElementById('qDailyReview').value = currentToday.notebook.daily_review;
+    document.getElementById('quotaModal').style.display = 'flex';
+}
+
+function closeQuotaEdit() {
+    document.getElementById('quotaModal').style.display = 'none';
+}
+
+async function saveQuota() {
+    const nid = currentToday.notebook.id;
+    const dailyNew = parseInt(document.getElementById('qDailyNew').value || 0);
+    const dailyReview = parseInt(document.getElementById('qDailyReview').value || 0);
+    if (isNaN(dailyNew) || dailyNew < 0) { showToast('每日新词数无效', 'error'); return; }
+    if (isNaN(dailyReview) || dailyReview < 0) { showToast('每日复习数无效', 'error'); return; }
+    const r = await api('/api/notebooks/' + nid, {
+        method: 'PUT',
+        body: JSON.stringify({ daily_new: dailyNew, daily_review: dailyReview })
+    });
+    if (r.success) {
+        showToast(`✅ 已更新:每日新词 ${dailyNew} · 复习 ${dailyReview}`, 'success');
+        closeQuotaEdit();
+        await loadToday();
+    } else {
+        showToast('❌ ' + (r.message || '保存失败'), 'error');
+    }
+}
+
+init();
+</script>
+{% endblock %}

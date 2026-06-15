@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% set active='search' %}
+{% block title %}单词搜索{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h1>🔍 单词搜索</h1>
+    <p style="color:#777;margin-bottom:16px;">输入英文单词,直接调用<b>有道云词典</b>返回释义、音标和双语例句。输入时会显示联想提示,可上下方向键选择,回车搜索。</p>
+    <div class="search-box" style="position:relative;">
+        <div style="flex:1;position:relative;">
+            <input type="text" id="wordInput" placeholder="输入单词,如:apple" autocomplete="off">
+            <div id="suggestBox" class="suggest-box" style="display:none;"></div>
+        </div>
+        <button onclick="doSearch()">搜索</button>
+    </div>
+    <div id="result"></div>
+</div>
+{% endblock %}
+
+{% block script %}
+<script>
+let lastWord = null;
+let notebooks = [];
+let suggestList = [];
+let suggestIdx = -1;
+let suggestTimer = null;
+
+async function loadNotebooks() {
+    notebooks = await fetchNotebooks();
+}
+loadNotebooks();
+
+async function doSearch(word) {
+    word = (word || document.getElementById('wordInput').value).trim();
+    if (!word) { showToast('请输入单词'); return; }
+    hideSuggest();
+    document.getElementById('result').innerHTML = '<p style="margin-top:16px;color:#888;">正在请求有道云...</p>';
+    const r = await api('/api/search?word=' + encodeURIComponent(word));
+    if (!r.success) {
+        document.getElementById('result').innerHTML = `<div class="word-result"><p>${r.message}</p></div>`;
+        return;
+    }
+    lastWord = r.data;
+    renderResult(r.data);
+}
+
+function renderResult(d) {
+    const opts = notebooks.map(n => `<option value="${n.id}">${n.name}</option>`).join('');
+    const phoneticHtml = [];
+    if (d.uk_phonetic) phoneticHtml.push(`英 ${d.uk_phonetic}`);
+    if (d.us_phonetic) phoneticHtml.push(`美 ${d.us_phonetic}`);
+    const ph = phoneticHtml.length ? phoneticHtml.join(' &nbsp; ') : (d.phonetic || '');
+    document.getElementById('result').innerHTML = `
+        <div class="word-result">
+            <div><span class="word">${d.word}</span><span class="phonetic">${ph}</span></div>
+            <div class="meaning">${d.meaning}</div>
+            ${d.example ? `<div class="example">${d.example}</div>` : ''}
+            <div class="actions">
+                <select id="nbSelect">${opts || '<option value="">(无,请先创建)</option>'}</select>
+                <button class="success" onclick="addToNotebook()">加入生词本</button>
+            </div>
+        </div>
+    `;
+}
+
+async function addToNotebook() {
+    if (!lastWord) return;
+    const sel = document.getElementById('nbSelect');
+    const nid = sel.value;
+    const nbName = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '';
+    if (!nid) { showToast('请先在「生词本」页面创建一个生词本', 'error'); return; }
+    const btn = document.querySelector('#result button.success');
+    if (btn) { btn.disabled = true; btn.textContent = '加入中...'; }
+    const r = await api(`/api/notebooks/${nid}/words`, {
+        method: 'POST',
+        body: JSON.stringify({ word: lastWord.word })
+    });
+    if (btn) { btn.disabled = false; btn.textContent = '加入生词本'; }
+    if (r.success) {
+        showToast(`✅ 已加入「${nbName}」:${lastWord.word}`, 'success');
+        await loadNotebooks();
+    } else {
+        showToast('❌ ' + (r.message || '加入失败'), 'error');
+    }
+}
+
+// ===== 搜索建议 =====
+async function fetchSuggest(q) {
+    const r = await api('/api/suggest?word=' + encodeURIComponent(q));
+    if (!r.success) return;
+    suggestList = r.data || [];
+    suggestIdx = -1;
+    renderSuggest();
+}
+
+function renderSuggest() {
+    const box = document.getElementById('suggestBox');
+    if (!suggestList.length) { box.style.display = 'none'; return; }
+    box.innerHTML = suggestList.map((s, i) => `
+        <div class="suggest-item ${i===suggestIdx?'active':''}" data-idx="${i}">
+            <div class="s-entry">${escapeHtml(s.entry)}</div>
+            <div class="s-explain">${escapeHtml(s.explain)}</div>
+        </div>
+    `).join('');
+    box.style.display = 'block';
+    box.querySelectorAll('.suggest-item').forEach(el => {
+        el.addEventListener('mousedown', e => {
+            e.preventDefault();
+            const i = parseInt(el.dataset.idx);
+            const word = suggestList[i].entry;
+            document.getElementById('wordInput').value = word;
+            doSearch(word);
+        });
+    });
+}
+
+function hideSuggest() {
+    document.getElementById('suggestBox').style.display = 'none';
+    suggestIdx = -1;
+}
+
+function escapeHtml(s) {
+    return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+const input = document.getElementById('wordInput');
+input.addEventListener('input', () => {
+    const v = input.value.trim();
+    if (suggestTimer) clearTimeout(suggestTimer);
+    if (!v) { hideSuggest(); return; }
+    suggestTimer = setTimeout(() => fetchSuggest(v), 200);
+});
+input.addEventListener('keydown', e => {
+    const box = document.getElementById('suggestBox');
+    const visible = box.style.display !== 'none' && suggestList.length;
+    if (e.key === 'ArrowDown' && visible) {
+        e.preventDefault();
+        suggestIdx = (suggestIdx + 1) % suggestList.length;
+        renderSuggest();
+    } else if (e.key === 'ArrowUp' && visible) {
+        e.preventDefault();
+        suggestIdx = (suggestIdx - 1 + suggestList.length) % suggestList.length;
+        renderSuggest();
+    } else if (e.key === 'Enter') {
+        if (visible && suggestIdx >= 0) {
+            const w = suggestList[suggestIdx].entry;
+            input.value = w;
+            doSearch(w);
+        } else {
+            doSearch();
+        }
+    } else if (e.key === 'Escape') {
+        hideSuggest();
+    }
+});
+input.addEventListener('blur', () => {
+    setTimeout(hideSuggest, 150);
+});
+input.addEventListener('focus', () => {
+    if (suggestList.length && input.value.trim()) {
+        document.getElementById('suggestBox').style.display = 'block';
+    }
+});
+</script>
+{% endblock %}
