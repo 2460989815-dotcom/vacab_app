@@ -40,6 +40,8 @@ CALL add_col_if_not_exists('notebook_words', 'proficiency',     'TINYINT DEFAULT
 CALL add_col_if_not_exists('notebook_words', 'correct_count',   'INT DEFAULT 0');
 CALL add_col_if_not_exists('notebook_words', 'wrong_count',     'INT DEFAULT 0');
 CALL add_col_if_not_exists('notebook_words', 'consecutive_correct', 'INT DEFAULT 0');
+CALL add_col_if_not_exists('notebook_words', 'context', 'TEXT DEFAULT NULL');
+CALL add_col_if_not_exists('notebook_words', 'note', 'TEXT DEFAULT NULL');
 CALL add_col_if_not_exists('notebook_words', 'next_review_at',  'DATETIME DEFAULT NULL');
 CALL add_col_if_not_exists('notebook_words', 'last_review_at',  'DATETIME DEFAULT NULL');
 

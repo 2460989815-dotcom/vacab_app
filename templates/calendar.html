@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% set active='calendar' %}
+{% block title %}打卡日历{% endblock %}
+
+{% block content %}
+<div class="card">
+    <h1>📅 打卡日历</h1>
+    <p style="color:#777;margin-bottom:14px;">展示最近的学习活跃情况。每天只要做了任意背诵动作即视为打卡。</p>
+
+    <div class="form-row" style="align-items:center;">
+        <label style="color:#555;">选择生词本:</label>
+        <select id="nbSelect" onchange="loadCal()" style="flex:1;padding:10px;border:1px solid #ddd;border-radius:6px;"></select>
+        <label style="color:#555;">范围:</label>
+        <select id="rangeSelect" onchange="loadCal()" style="padding:10px;border:1px solid #ddd;border-radius:6px;">
+            <option value="30">最近 30 天</option>
+            <option value="90" selected>最近 90 天</option>
+            <option value="180">最近半年</option>
+            <option value="365">最近一年</option>
+        </select>
+    </div>
+
+    <div id="calStats" class="cal-stats"></div>
+
+    <div style="margin-top:18px;">
+        <h2 style="font-size:16px;margin-bottom:10px;">活跃度热力图</h2>
+        <div id="heatmap" class="heatmap"></div>
+        <div class="heat-legend">
+            <span>少</span>
+            <span class="hl l0"></span>
+            <span class="hl l1"></span>
+            <span class="hl l2"></span>
+            <span class="hl l3"></span>
+            <span class="hl l4"></span>
+            <span>多</span>
+        </div>
+    </div>
+
+    <div style="margin-top:24px;">
+        <h2 style="font-size:16px;margin-bottom:10px;">最近 14 天明细</h2>
+        <div id="recentList" class="recent-list"></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block script %}
+<script>
+let notebooks = [];
+
+async function init() {
+    notebooks = await fetchNotebooks();
+    const sel = document.getElementById('nbSelect');
+    sel.innerHTML = '<option value="0">📚 全部生词本(汇总)</option>' +
+        notebooks.map(n => `<option value="${n.id}">${n.name}</option>`).join('');
+    loadCal();
+}
+
+async function loadCal() {
+    const nid = document.getElementById('nbSelect').value;
+    const days = document.getElementById('rangeSelect').value;
+    const r = await api(`/api/notebooks/${nid}/calendar?days=${days}`);
+    if (!r.success) { showToast(r.message, 'error'); return; }
+    render(r.data);
+}
+
+function render(d) {
+    document.getElementById('calStats').innerHTML = `
+        <div class="cs-grid">
+            <div class="cs-box flame"><div class="big-num">${d.streak} 🔥</div><div>连续打卡(天)</div></div>
+            <div class="cs-box days"><div class="big-num">${d.total_days}</div><div>累计打卡天数</div></div>
+            <div class="cs-box news"><div class="big-num">${d.total_new}</div><div>累计新词</div></div>
+            <div class="cs-box reviews"><div class="big-num">${d.total_reviews}</div><div>累计复习次数</div></div>
+        </div>
+    `;
+    drawHeatmap(d.days, d.range_days);
+    drawRecent(d.days);
+}
+
+// 把 days 列表转成 map: { 'YYYY-MM-DD': record }
+function toMap(days) {
+    const m = {};
+    days.forEach(r => { m[r.date] = r; });
+    return m;
+}
+
+function levelFor(n) {
+    if (!n) return 0;
+    if (n < 5) return 1;
+    if (n < 20) return 2;
+    if (n < 50) return 3;
+    return 4;
+}
+
+function pad(n) { return n < 10 ? '0' + n : '' + n; }
+
+function drawHeatmap(days, rangeDays) {
+    const map = toMap(days);
+    const today = new Date();
+    today.setHours(0,0,0,0);
+    // 起始日 = 今天 - rangeDays(向前对齐到周一)
+    const start = new Date(today);
+    start.setDate(start.getDate() - (rangeDays - 1));
+    // JS getDay: 0=Sun..6=Sat,这里把周一当一周起点 (0=Mon..6=Sun)
+    const startDow = (start.getDay() + 6) % 7;
+    start.setDate(start.getDate() - startDow);
+
+    const totalCells = Math.ceil(((today - start) / (24*3600*1000)) + 1) ;
+    const totalCols = Math.ceil(totalCells / 7);
+
+    let html = '<div class="hm-wrap"><div class="hm-grid" style="grid-template-columns:repeat(' + totalCols + ', 14px);">';
+    // 按列(周)优先生成
+    for (let col = 0; col < totalCols; col++) {
+        for (let row = 0; row < 7; row++) {
+            const d = new Date(start);
+            d.setDate(d.getDate() + col * 7 + row);
+            const ds = d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate());
+            const future = d > today;
+            const rec = map[ds];
+            const total = rec ? (rec.new_count + rec.review_count) : 0;
+            const lv = future ? -1 : levelFor(total);
+            const cls = future ? 'future' : ('l' + lv);
+            const tip = future ? ds + ' 未来'
+                : (rec ? `${ds} · 新词 ${rec.new_count} · 复习 ${rec.review_count}` : `${ds} · 未打卡`);
+            html += `<div class="hm-cell ${cls}" style="grid-column:${col+1};grid-row:${row+1};" title="${tip}"></div>`;
+        }
+    }
+    html += '</div></div>';
+    document.getElementById('heatmap').innerHTML = html;
+}
+
+function drawRecent(days) {
+    const recent = days.slice().reverse().slice(0, 14);
+    if (!recent.length) {
+        document.getElementById('recentList').innerHTML = '<p class="empty">最近没有打卡记录</p>';
+        return;
+    }
+    document.getElementById('recentList').innerHTML = recent.map(r => `
+        <div class="recent-item">
+            <div class="rl-date">${r.date}</div>
+            <div class="rl-stats">
+                📌 新词 <b>${r.new_count}</b> · 🔁 复习 <b>${r.review_count}</b>
+                · ✅ ${r.correct_count} · ❌ ${r.wrong_count}
+            </div>
+        </div>
+    `).join('');
+}
+
+init();
+</script>
+{% endblock %}

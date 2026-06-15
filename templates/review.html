@@ -11,6 +11,20 @@
         <button class="secondary" onclick="openQuotaEdit()">⚙ 修改每日量</button>
     </div>
 
+    <div class="form-row" style="align-items:center;margin-top:6px;">
+        <label style="color:#555;">练习模式:</label>
+        <select id="modeSelect" style="flex:1;padding:10px;border:1px solid #ddd;border-radius:6px;" onchange="onModeChange()">
+            <option value="today">📖 今日任务 (新词 + 到期复习)</option>
+            <option value="hard">🔥 困难词专项 (错最多 / 熟练度最低)</option>
+            <option value="spell">✍️ 拼写模式 (看中文释义写英文)</option>
+            <option value="cram">🧠 自由复习 (无视计划)</option>
+        </select>
+        <span id="hardLimitWrap" style="display:none;">
+            <input type="number" id="hardLimit" value="30" min="5" max="200"
+                   style="width:80px;padding:8px;border:1px solid #ddd;border-radius:6px;" title="困难词数量">
+        </span>
+    </div>
+
     <div id="todayInfo" class="today-info"></div>
 
     <div style="text-align:center;margin-top:18px;">
@@ -18,7 +32,8 @@
     </div>
 
     <p style="color:#999;margin-top:14px;font-size:13px;text-align:center;">
-        快捷键:空格=显示释义 &nbsp; 1=不认识 &nbsp; 2=模糊 &nbsp; 3=认识
+        <b>翻卡模式:</b>空格=显示释义 &nbsp; 1=不认识 &nbsp; 2=模糊 &nbsp; 3=认识<br>
+        <b>拼写模式:</b>输入英文按 Enter 提交,按 Tab 看提示
     </p>
 </div>
 
@@ -28,7 +43,22 @@
         <div class="prog-text" id="progText"></div>
     </div>
 
+    <!-- 翻卡式 (今日 / 困难词) -->
     <div class="flashcard" id="flashcard" onclick="reveal()"></div>
+
+    <!-- 拼写式 -->
+    <div class="spell-card" id="spellCard" style="display:none;">
+        <div class="sp-meaning" id="spMeaning"></div>
+        <div class="sp-phonetic" id="spPhonetic"></div>
+        <div class="sp-context" id="spContext"></div>
+        <div class="sp-input-wrap">
+            <input type="text" id="spInput" autocomplete="off" autocapitalize="off" spellcheck="false"
+                   placeholder="键入英文单词…" onkeydown="onSpellKey(event)">
+            <button onclick="submitSpell()">提交 (Enter)</button>
+            <button class="secondary" onclick="spellHint()" type="button">提示 (Tab)</button>
+        </div>
+        <div class="sp-hint" id="spHint"></div>
+    </div>
 
     <div class="review-actions" id="actionBar">
         <button class="action-btn unknown" onclick="submitAction('unknown')">
@@ -44,13 +74,27 @@
             <div class="action-sub">熟练度+1</div>
         </button>
     </div>
-    <p style="color:#fff;text-align:center;margin-top:8px;font-size:13px;opacity:0.85;">点击卡片或按空格显示释义</p>
+    <p id="hintLine" style="color:#fff;text-align:center;margin-top:8px;font-size:13px;opacity:0.85;">点击卡片或按空格显示释义</p>
+
+    <!-- 单词详情面板:每次提交反馈后显示 -->
+    <div id="detailPanel" class="detail-panel" style="display:none;">
+        <div class="detail-result" id="detailResult"></div>
+        <div class="detail-card" id="detailCard"></div>
+        <div style="text-align:center;margin-top:18px;">
+            <button class="big" onclick="nextCard()" id="nextBtn">下一个 (Enter / →)</button>
+        </div>
+    </div>
 </div>
 
 <div id="doneCard" class="card" style="display:none;text-align:center;">
-    <h1 style="color:#27ae60;">🎉 今日任务完成!</h1>
+    <h1 style="color:#27ae60;">🎉 本组完成!</h1>
     <p id="doneSummary" style="margin:14px 0;color:#555;font-size:16px;"></p>
-    <button onclick="location.reload()">重新加载</button>
+    <p id="nextBatchInfo" style="color:#888;font-size:14px;margin-bottom:16px;"></p>
+    <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
+        <button class="big" id="continueBtn" onclick="continueNextBatch()" style="display:none;">继续下一组</button>
+        <button class="secondary" onclick="location.href='/notebooks'">返回生词本</button>
+        <button class="secondary" onclick="location.reload()">重新加载</button>
+    </div>
 </div>
 
 <!-- 修改每日量弹窗 -->
@@ -82,8 +126,11 @@ let notebooks = [];
 let queue = [];          // 背诵队列
 let idx = 0;
 let revealed = false;
+let awaitingNext = false;
 let stats = { know: 0, vague: 0, unknown: 0 };
 let currentToday = null;
+let currentMode = 'today';   // 'today' | 'hard' | 'spell'
+let spellWrongOnce = false;  // 当前题是否已经错过(用来决定是否计入 unknown)
 
 async function init() {
     notebooks = await fetchNotebooks();
@@ -92,7 +139,28 @@ async function init() {
     const params = new URLSearchParams(location.search);
     const pre = params.get('notebook_id');
     if (pre) sel.value = pre;
+    const mode = params.get('mode');
+    if (mode === 'hard' || mode === 'spell' || mode === 'cram') {
+        document.getElementById('modeSelect').value = mode;
+    }
+    onModeChange();
     if (notebooks.length) loadToday();
+}
+
+function onModeChange() {
+    currentMode = document.getElementById('modeSelect').value;
+    document.getElementById('hardLimitWrap').style.display = currentMode === 'hard' ? '' : 'none';
+    refreshStartButton();
+}
+
+function refreshStartButton() {
+    const btn = document.getElementById('startBtn');
+    if (currentMode === 'today') {
+        const totalToday = currentToday ? (currentToday.remaining.new + currentToday.remaining.review) : 0;
+        btn.disabled = totalToday === 0;
+    } else {
+        btn.disabled = !document.getElementById('nbSelect').value;
+    }
 }
 
 async function loadToday() {
@@ -102,9 +170,8 @@ async function loadToday() {
     if (!r.success) { showToast(r.message, 'error'); return; }
     currentToday = r.data;
     const d = r.data;
+    refreshStartButton();
     const totalToday = d.remaining.new + d.remaining.review;
-    document.getElementById('startBtn').disabled = totalToday === 0;
-
     document.getElementById('todayInfo').innerHTML = `
         <div class="info-grid">
             <div class="info-box new"><div class="big-num">${d.remaining.new}</div><div>待学新词</div></div>
@@ -116,21 +183,64 @@ async function loadToday() {
             今日限额:新词 ${d.today_log.new_count}/${d.notebook.daily_new} · 复习 ${d.today_log.review_count}/${d.notebook.daily_review}
             &nbsp;|&nbsp; 答对 ${d.today_log.correct_count} · 答错 ${d.today_log.wrong_count}
         </div>
-        ${totalToday === 0 ? '<p style="color:#27ae60;text-align:center;margin-top:14px;font-size:16px;">🎉 今日任务已完成!</p>' : ''}
+        ${currentMode === 'today' && totalToday === 0 ? '<p style="color:#27ae60;text-align:center;margin-top:14px;font-size:16px;">🎉 今日任务已完成!可以切换到困难词或拼写模式继续巩固</p>' : ''}
     `;
 }
 
-function startReview() {
-    if (!currentToday) return;
-    // 复习优先(到期的更紧迫),然后才是新词,新词内部随机
-    const review = [...currentToday.review_words];
-    const news = [...currentToday.new_words].sort(() => Math.random() - 0.5);
-    queue = [...review, ...news];
+async function startReview() {
+    const nid = document.getElementById('nbSelect').value;
+    if (!nid) return;
+
+    if (currentMode === 'today') {
+        if (!currentToday) return;
+        const review = [...currentToday.review_words];
+        const news = [...currentToday.new_words].sort(() => Math.random() - 0.5);
+        queue = [...review, ...news];
+    } else if (currentMode === 'hard') {
+        const limit = parseInt(document.getElementById('hardLimit').value || 30);
+        const r = await api(`/api/notebooks/${nid}/hard?limit=${limit}`);
+        if (!r.success) { showToast(r.message, 'error'); return; }
+        queue = (r.data || []).slice().sort(() => Math.random() - 0.5);
+        if (!queue.length) { showToast('暂时没有困难词,先去学习一些新词吧 🎉', 'info'); return; }
+    } else if (currentMode === 'spell') {
+        // 拼写优先复习已学过的(熟练度高的更适合拼写),其次困难词
+        const r = await api(`/api/notebooks/${nid}/hard?limit=50`);
+        const hard = r.success ? (r.data || []) : [];
+        // 也带上今日任务里待复习的
+        const reviewQ = currentToday ? [...currentToday.review_words] : [];
+        const map = new Map();
+        [...reviewQ, ...hard].forEach(w => { if (w && w.id) map.set(w.id, w); });
+        queue = Array.from(map.values()).sort(() => Math.random() - 0.5);
+        if (!queue.length) { showToast('还没有可拼写的单词,先添加几个吧', 'info'); return; }
+    } else if (currentMode === 'cram') {
+        const r = await api(`/api/notebooks/${nid}/cram?limit=50`);
+        if (!r.success) { showToast(r.message, 'error'); return; }
+        queue = (r.data || []).slice().sort(() => Math.random() - 0.5);
+        if (!queue.length) { showToast('太棒了!所有学习中的词都掌握了,去学点新词吧 🎉', 'info'); return; }
+    }
+
     idx = 0;
+    awaitingNext = false;
+    revealed = false;
     stats = { know: 0, vague: 0, unknown: 0 };
     if (!queue.length) return;
+
     document.getElementById('setupCard').style.display = 'none';
+    document.getElementById('doneCard').style.display = 'none';
     document.getElementById('reviewArea').style.display = 'block';
+    document.getElementById('detailPanel').style.display = 'none';
+
+    if (currentMode === 'spell') {
+        document.getElementById('actionBar').style.display = 'none';
+        document.getElementById('flashcard').style.display = 'none';
+        document.getElementById('spellCard').style.display = 'block';
+        document.getElementById('hintLine').style.display = 'none';
+    } else {
+        document.getElementById('actionBar').style.display = 'grid';
+        document.getElementById('flashcard').style.display = '';
+        document.getElementById('spellCard').style.display = 'none';
+        document.getElementById('hintLine').style.display = '';
+    }
     renderCard();
 }
 
@@ -140,37 +250,138 @@ function renderCard() {
     const pct = (idx / queue.length) * 100;
     document.getElementById('progFill').style.width = pct + '%';
     const cc = w.consecutive_correct || 0;
+    const modeTag = currentMode === 'hard' ? '<span class="tag tag-hard">困难词</span>'
+                  : currentMode === 'spell' ? '<span class="tag tag-spell">拼写</span>'
+                  : currentMode === 'cram' ? '<span class="tag tag-cram">自由复习</span>' : '';
     document.getElementById('progText').innerHTML =
-        `${idx + 1} / ${queue.length} &nbsp;
-         <span class="tag tag-${w.status.toLowerCase()}">${w.status === 'NEW' ? '新词' : (w.status === 'MASTERED' ? '已掌握' : '复习')}</span>
-         <span class="tag tag-prof">熟练度 ${'★'.repeat(w.proficiency)}${'☆'.repeat(5 - w.proficiency)}</span>
+        `${idx + 1} / ${queue.length} ${modeTag}
+         <span class="tag tag-${(w.status || 'NEW').toLowerCase()}">${w.status === 'NEW' ? '新词' : (w.status === 'MASTERED' ? '已掌握' : '复习')}</span>
+         <span class="tag tag-prof">熟练度 ${'★'.repeat(w.proficiency)}${'☆'.repeat(5 - (w.proficiency||0))}</span>
          <span class="tag tag-cc">连对 ${cc}/2</span>`;
+
+    if (currentMode === 'spell') {
+        renderSpell();
+    } else {
+        renderFlashFront();
+    }
+}
+
+function renderFlashFront() {
+    const w = queue[idx];
     const ph = [];
     if (w.uk_phonetic) ph.push(`英${w.uk_phonetic}`);
     if (w.us_phonetic) ph.push(`美${w.us_phonetic}`);
     document.getElementById('flashcard').innerHTML = `
-        <div class="word">${w.word}</div>
+        <div class="word-row">
+            <div class="word">${escapeHtml(w.word)}</div>
+            ${speakBtn(w.word, 'big')}
+        </div>
         <div class="phonetic">${ph.join(' &nbsp; ') || w.phonetic || ''}</div>
         <div class="hint">点击卡片 / 空格 显示释义</div>
     `;
 }
 
 function reveal() {
+    if (currentMode === 'spell') return;
     if (revealed) return;
     revealed = true;
     const w = queue[idx];
     const ph = [];
     if (w.uk_phonetic) ph.push(`英${w.uk_phonetic}`);
     if (w.us_phonetic) ph.push(`美${w.us_phonetic}`);
+    const ctx = w.context ? `<div class="fc-context">📖 ${escapeHtml(w.context)}</div>` : '';
+    const note = w.note ? `<div class="fc-note">📝 ${escapeHtml(w.note)}</div>` : '';
     document.getElementById('flashcard').innerHTML = `
-        <div class="word">${w.word}</div>
+        <div class="word-row">
+            <div class="word">${escapeHtml(w.word)}</div>
+            ${speakBtn(w.word, 'big')}
+        </div>
         <div class="phonetic">${ph.join(' &nbsp; ') || w.phonetic || ''}</div>
-        <div class="meaning">${w.meaning}</div>
-        ${w.example ? `<div class="example">${w.example}</div>` : ''}
+        <div class="meaning">${escapeHtml(w.meaning || '')}</div>
+        ${w.example ? `<div class="example">${escapeHtml(w.example)}</div>` : ''}
+        ${ctx}${note}
     `;
+    // 翻面后自动朗读一次
+    speak(w.word);
+}
+
+// ===== 拼写模式 =====
+function renderSpell() {
+    const w = queue[idx];
+    spellWrongOnce = false;
+    const ph = [];
+    if (w.uk_phonetic) ph.push(`英${w.uk_phonetic}`);
+    if (w.us_phonetic) ph.push(`美${w.us_phonetic}`);
+    document.getElementById('spMeaning').innerHTML = escapeHtml(w.meaning || '(暂无释义)');
+    document.getElementById('spPhonetic').innerHTML = (ph.join(' &nbsp; ') || w.phonetic || '') + ' ' + speakBtn(w.word);
+    document.getElementById('spContext').innerHTML = w.context
+        ? `<div class="ctx-line">📖 ${escapeHtml(w.context).replace(new RegExp(escapeRegExp(w.word), 'gi'), m => '___')}</div>` : '';
+    document.getElementById('spInput').value = '';
+    document.getElementById('spInput').className = '';
+    document.getElementById('spHint').textContent = '';
+    document.getElementById('spInput').focus();
+    // 听写时自动朗读
+    setTimeout(() => speak(w.word), 250);
+}
+
+function escapeRegExp(s) { return (s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+function onSpellKey(e) {
+    if (e.key === 'Enter') { e.preventDefault(); submitSpell(); }
+    else if (e.key === 'Tab') { e.preventDefault(); spellHint(); }
+}
+
+function spellHint() {
+    const w = queue[idx];
+    const target = (w.word || '').toLowerCase();
+    const cur = (document.getElementById('spInput').value || '').toLowerCase();
+    // 给前缀提示:已正确字符 + 下一个字母
+    let prefix = '';
+    for (let i = 0; i < target.length; i++) {
+        if (i < cur.length && cur[i] === target[i]) prefix += target[i];
+        else break;
+    }
+    if (prefix.length < target.length) prefix += target[prefix.length];
+    document.getElementById('spInput').value = prefix;
+    document.getElementById('spHint').textContent = `提示首字母:${prefix}…`;
+    spellWrongOnce = true; // 用过提示视为不熟
+}
+
+async function submitSpell() {
+    if (awaitingNext) return;
+    const w = queue[idx];
+    const ans = (document.getElementById('spInput').value || '').trim().toLowerCase();
+    if (!ans) { showToast('请输入答案', 'error'); return; }
+    const target = (w.word || '').toLowerCase();
+    if (ans !== target) {
+        // 第一次错:抖动 + 显示正确字母数,允许再试一次
+        spellWrongOnce = true;
+        const inp = document.getElementById('spInput');
+        inp.classList.add('shake', 'wrong');
+        setTimeout(() => inp.classList.remove('shake'), 400);
+        document.getElementById('spHint').innerHTML = `❌ 答错了,正确答案:<b>${escapeHtml(w.word)}</b>。再写一遍加深印象,然后按 Enter。`;
+        inp.value = '';
+        return;
+    }
+    // 拼对:第一次就对 -> know;之前错过 -> vague
+    const action = spellWrongOnce ? 'vague' : 'know';
+    stats[action]++;
+    const r = await api(`/api/words/${w.id}/study`, {
+        method: 'POST', body: JSON.stringify({ action })
+    });
+    if (!r.success) { showToast(r.message, 'error'); return; }
+    Object.assign(w, {
+        proficiency: r.data.proficiency,
+        consecutive_correct: r.data.consecutive_correct,
+        status: r.data.status
+    });
+    if (r.data.should_repeat) queue.push({ ...w });
+    showDetail(w, action, r.data);
 }
 
 async function submitAction(action) {
+    if (currentMode === 'spell') return; // 拼写模式走 submitSpell
+    if (awaitingNext) return;
     if (!revealed) reveal();
     const w = queue[idx];
     stats[action]++;
@@ -178,29 +389,91 @@ async function submitAction(action) {
         method: 'POST', body: JSON.stringify({ action })
     });
     if (!r.success) { showToast(r.message, 'error'); return; }
-
-    // 同步更新队列里这个词的最新状态(以便后面再遇到时显示)
     Object.assign(w, {
         proficiency: r.data.proficiency,
         consecutive_correct: r.data.consecutive_correct,
         status: r.data.status
     });
+    if (r.data.should_repeat) queue.push({ ...w });
+    showDetail(w, action, r.data);
+}
 
-    // 提示
-    let tip;
-    if (action === 'know') {
-        if (r.data.mastered) tip = `🎉 已掌握 (连对 ${r.data.consecutive_correct}/${r.data.required_correct})`;
-        else tip = `✓ 熟练度 ${r.data.proficiency} · 连对 ${r.data.consecutive_correct}/${r.data.required_correct}`;
-    } else if (action === 'vague') {
-        tip = '记下了,稍后再见 (连对清零)';
+function showDetail(w, action, info) {
+    awaitingNext = true;
+    document.getElementById('actionBar').style.display = 'none';
+    document.getElementById('hintLine').style.display = 'none';
+    document.getElementById('flashcard').style.display = 'none';
+    document.getElementById('spellCard').style.display = 'none';
+    const panel = document.getElementById('detailPanel');
+    panel.style.display = 'block';
+
+    const title = action === 'know'
+        ? (info.mastered ? '🎉 已掌握!' : '✓ 答对了')
+        : action === 'vague' ? '🤔 标记为模糊'
+        : '❌ 答错了,本轮稍后再练';
+    const cls = action === 'know' ? 'good' : action === 'vague' ? 'mid' : 'bad';
+
+    document.getElementById('detailResult').innerHTML = `
+        <div class="result-banner ${cls}">
+            <div class="result-title">${title}</div>
+            <div class="result-info">
+                熟练度 <b>${info.proficiency}</b>/5 (${info.proficiency_label})
+                &nbsp;·&nbsp; 连对 <b>${info.consecutive_correct}</b>/${info.required_correct}
+                &nbsp;·&nbsp; 状态 <b>${statusLabel(info.status)}</b>
+                &nbsp;·&nbsp; 下次复习 <b>${info.next_review_at}</b>
+            </div>
+        </div>
+    `;
+
+    const ph = [];
+    if (w.uk_phonetic) ph.push(`英 ${w.uk_phonetic}`);
+    if (w.us_phonetic) ph.push(`美 ${w.us_phonetic}`);
+    const phStr = ph.join(' &nbsp; ') || w.phonetic || '';
+    const meaningHtml = (w.meaning || '').split('\n').map(s => `<div>${escapeHtml(s)}</div>`).join('');
+    const exampleHtml = w.example
+        ? `<div class="ex-block">${(w.example || '').split('\n').map(s => `<div>${escapeHtml(s)}</div>`).join('')}</div>`
+        : '';
+    const ctxHtml = w.context ? `<div class="ctx-line">📖 ${escapeHtml(w.context)}</div>` : '';
+    const noteHtml = w.note ? `<div class="note-line">📝 ${escapeHtml(w.note)}</div>` : '';
+
+    document.getElementById('detailCard').innerHTML = `
+        <div class="dt-word-row">
+            <div class="dt-word">${escapeHtml(w.word)}</div>
+            ${speakBtn(w.word, 'big')}
+        </div>
+        <div class="dt-phonetic">${phStr}</div>
+        <div class="dt-meaning">${meaningHtml || '(暂无释义)'}</div>
+        ${exampleHtml}
+        ${ctxHtml}${noteHtml}
+        <div class="dt-stats">
+            累计复习 ${(w.review_count || 0) + 1} 次 · 答对 ${w.correct_count || 0} / 答错 ${w.wrong_count || 0}
+        </div>
+    `;
+
+    document.getElementById('nextBtn').focus();
+}
+
+function statusLabel(s) {
+    return ({ NEW: '新词', LEARNING: '学习中', REVIEW: '复习中', MASTERED: '已掌握' }[s] || s);
+}
+
+function escapeHtml(s) {
+    return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function nextCard() {
+    if (!awaitingNext) return;
+    awaitingNext = false;
+    document.getElementById('detailPanel').style.display = 'none';
+
+    if (currentMode === 'spell') {
+        document.getElementById('spellCard').style.display = 'block';
+        document.getElementById('actionBar').style.display = 'none';
+        document.getElementById('hintLine').style.display = 'none';
     } else {
-        tip = '记错了,本轮稍后会再练一次';
-    }
-    showToast(tip, action === 'unknown' ? 'error' : 'success', 1500);
-
-    // 若答错,把这个词重新加到队列末尾,本轮还要再练
-    if (r.data.should_repeat) {
-        queue.push({ ...w });
+        document.getElementById('actionBar').style.display = 'grid';
+        document.getElementById('hintLine').style.display = '';
+        document.getElementById('flashcard').style.display = '';
     }
 
     idx++;
@@ -211,15 +484,60 @@ async function submitAction(action) {
     }
 }
 
-function finish() {
+async function finish() {
     document.getElementById('reviewArea').style.display = 'none';
     document.getElementById('doneCard').style.display = 'block';
     document.getElementById('doneSummary').innerHTML =
-        `本次共背诵 <b>${queue.length}</b> 个单词:认识 <b>${stats.know}</b>,模糊 <b>${stats.vague}</b>,不认识 <b>${stats.unknown}</b>`;
+        `本组共背诵 <b>${queue.length}</b> 个单词:认识 <b>${stats.know}</b>,模糊 <b>${stats.vague}</b>,不认识 <b>${stats.unknown}</b>`;
+
+    const continueBtn = document.getElementById('continueBtn');
+    const info = document.getElementById('nextBatchInfo');
+    if (currentMode !== 'today') {
+        continueBtn.style.display = '';
+        if (currentMode === 'hard') {
+            continueBtn.textContent = '🔥 再来一轮困难词';
+            info.textContent = '困难词专项可重复多轮直到熟练。';
+        } else if (currentMode === 'spell') {
+            continueBtn.textContent = '✍️ 继续拼写';
+            info.textContent = '拼写模式建议结合上下文反复练习。';
+        } else if (currentMode === 'cram') {
+            continueBtn.textContent = '🧠 再来一轮自由复习';
+            info.textContent = '自由复习会随机抽取所有未掌握的词,可无限练习。';
+        }
+        return;
+    }
+
+    const nid = currentToday.notebook.id;
+    const r = await api(`/api/notebooks/${nid}/today`);
+    if (r.success) {
+        const remain = r.data.remaining.new + r.data.remaining.review;
+        if (remain > 0) {
+            continueBtn.style.display = '';
+            continueBtn.textContent = `继续下一组 (还剩 ${remain} 个: 新词 ${r.data.remaining.new} · 复习 ${r.data.remaining.review})`;
+            info.textContent = '今日还有任务,可以继续背诵下一组,或稍后再来。';
+            currentToday = r.data;
+        } else {
+            continueBtn.style.display = 'none';
+            info.innerHTML = '🎉 今日所有任务已完成!可以切换到 <b>困难词专项</b> 或 <b>拼写模式</b> 进一步巩固。';
+        }
+    }
+}
+
+function continueNextBatch() {
+    document.getElementById('doneCard').style.display = 'none';
+    startReview();
 }
 
 document.addEventListener('keydown', e => {
     if (document.getElementById('reviewArea').style.display === 'none') return;
+    if (awaitingNext) {
+        if (e.key === 'Enter' || e.key === 'ArrowRight' || e.key === ' ') {
+            e.preventDefault();
+            nextCard();
+        }
+        return;
+    }
+    if (currentMode === 'spell') return; // 拼写模式自己处理
     if (e.key === ' ') { e.preventDefault(); reveal(); }
     else if (e.key === '1') submitAction('unknown');
     else if (e.key === '2') submitAction('vague');
@@ -256,6 +574,7 @@ async function saveQuota() {
         showToast('❌ ' + (r.message || '保存失败'), 'error');
     }
 }
+
 
 init();
 </script>

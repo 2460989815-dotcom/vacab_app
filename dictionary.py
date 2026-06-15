@@ -1,5 +1,6 @@
 """词典服务:直接连接有道云 API 获取单词释义,不走本地缓存"""
 import requests
+from functools import lru_cache
 
 
 YOUDAO_API = 'https://dict.youdao.com/jsonapi'
@@ -46,6 +47,7 @@ def search_word(word: str):
     return _fetch_from_youdao(word)
 
 
+@lru_cache(maxsize=500)
 def _fetch_from_youdao(word: str):
     try:
         params = {'q': word, 'doctype': 'json', 'jsonversion': '2'}

@@ -1,0 +1,342 @@
+{% extends "base.html" %}
+{% set active='stats' %}
+{% block title %}数据{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div class="stats-header">
+        <h1>📊 学习数据</h1>
+        <div class="stats-controls">
+            <label>
+                生词本:
+                <select id="nbSelect" onchange="reloadAll()">
+                    <option value="0">全部生词本</option>
+                </select>
+            </label>
+            <label>
+                趋势区间:
+                <select id="rangeSelect" onchange="loadTrend()">
+                    <option value="7">最近 7 天</option>
+                    <option value="14">最近 14 天</option>
+                    <option value="30" selected>最近 30 天</option>
+                    <option value="90">最近 90 天</option>
+                    <option value="180">最近 180 天</option>
+                </select>
+            </label>
+        </div>
+    </div>
+    <p style="color:#888;font-size:13px;margin-top:6px;">
+        从总量、状态、熟练度、趋势、薄弱点、各生词本对比 6 个维度,看看你最近的学习成果 👇
+    </p>
+</div>
+
+<!-- 总览数字卡片 -->
+<div id="overviewGrid" class="ov-grid"></div>
+
+<!-- 双图: 状态分布 / 熟练度分布 -->
+<div class="chart-grid-2">
+    <div class="card chart-card">
+        <h2>📦 单词状态分布</h2>
+        <p class="muted">展示当前选中生词本的单词分布,理想状态是「已掌握」越多越好。</p>
+        <div class="chart-wrap small"><canvas id="chartStatus"></canvas></div>
+    </div>
+    <div class="card chart-card">
+        <h2>⭐ 熟练度分布</h2>
+        <p class="muted">熟练度从 0 到 5,分数越高表示越接近掌握(连续答对 2 次 + 满熟练度 = 已掌握)。</p>
+        <div class="chart-wrap small"><canvas id="chartProficiency"></canvas></div>
+    </div>
+</div>
+
+<!-- 学习趋势 -->
+<div class="card chart-card">
+    <h2>📈 每日学习趋势</h2>
+    <p class="muted">柱状: 当日新词 / 复习数;折线: 当日正确率(%)。</p>
+    <div class="chart-wrap large"><canvas id="chartTrend"></canvas></div>
+</div>
+
+<!-- 难词 + 生词本对比 -->
+<div class="chart-grid-2">
+    <div class="card chart-card">
+        <h2>🔥 最难记的 Top 10</h2>
+        <p class="muted">按答错次数排序,这些是你的"老大难",建议进入「困难词专项」反复练习。</p>
+        <div id="hardestList" class="hardest-list"></div>
+    </div>
+    <div class="card chart-card">
+        <h2>📚 各生词本对比</h2>
+        <p class="muted">横向对比每个生词本的掌握率与正确率,找出最需要发力的生词本。</p>
+        <div class="chart-wrap large"><canvas id="chartCompare"></canvas></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block script %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+const charts = {};
+let currentNid = 0;
+
+const palette = {
+    new: '#ffb74d',
+    learning: '#42a5f5',
+    review: '#ab47bc',
+    mastered: '#66bb6a',
+    accent: '#667eea',
+    accent2: '#11998e',
+    danger: '#e74c3c',
+};
+
+async function init() {
+    const nbs = await fetchNotebooks();
+    const sel = document.getElementById('nbSelect');
+    nbs.forEach(n => {
+        const opt = document.createElement('option');
+        opt.value = n.id;
+        opt.textContent = n.name + ` (${n.word_count})`;
+        sel.appendChild(opt);
+    });
+    await reloadAll();
+}
+
+async function reloadAll() {
+    currentNid = parseInt(document.getElementById('nbSelect').value || 0);
+    await Promise.all([
+        loadOverview(),
+        loadStatus(),
+        loadProficiency(),
+        loadTrend(),
+        loadHardest(),
+        loadCompare(),
+    ]);
+}
+
+function statCard(label, value, sub, cls) {
+    return `<div class="ov-card ${cls || ''}">
+        <div class="ov-num">${value}</div>
+        <div class="ov-label">${label}</div>
+        ${sub ? `<div class="ov-sub">${sub}</div>` : ''}
+    </div>`;
+}
+
+async function loadOverview() {
+    const r = await api(`/api/visual/overview?notebook_id=${currentNid}`);
+    if (!r.success) return;
+    const d = r.data;
+    document.getElementById('overviewGrid').innerHTML = [
+        statCard('总单词', d.total, currentNid === 0 ? `${d.notebook_count} 个生词本` : '', ''),
+        statCard('已掌握', d.mastered, `掌握率 ${d.mastery_rate}%`, 'good'),
+        statCard('学习/复习中', d.learning + d.in_review, `新词 ${d.new_words}`, 'mid'),
+        statCard('平均熟练度', d.avg_proficiency, '满分 5.0', ''),
+        statCard('累计答对', d.correct_total, `答错 ${d.wrong_total}`, 'good'),
+        statCard('正确率', d.accuracy + '%', `累计复习 ${d.review_total} 次`, d.accuracy >= 80 ? 'good' : (d.accuracy >= 60 ? 'mid' : 'bad')),
+        statCard('连续打卡', d.streak + ' 天', `累计 ${d.active_days} 天有学习`, 'streak'),
+    ].join('');
+}
+
+function destroy(id) {
+    if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+}
+
+async function loadStatus() {
+    const r = await api(`/api/visual/status?notebook_id=${currentNid}`);
+    if (!r.success) return;
+    destroy('status');
+    charts.status = new Chart(document.getElementById('chartStatus'), {
+        type: 'doughnut',
+        data: {
+            labels: r.data.labels,
+            datasets: [{
+                data: r.data.values,
+                backgroundColor: [palette.new, palette.learning, palette.review, palette.mastered],
+                borderWidth: 2,
+                borderColor: '#fff',
+            }],
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { position: 'bottom' },
+                tooltip: {
+                    callbacks: {
+                        label: (ctx) => {
+                            const total = ctx.dataset.data.reduce((a, b) => a + b, 0) || 1;
+                            const v = ctx.parsed;
+                            return `${ctx.label}: ${v} (${(v * 100 / total).toFixed(1)}%)`;
+                        }
+                    }
+                }
+            },
+            cutout: '60%',
+        },
+    });
+}
+
+async function loadProficiency() {
+    const r = await api(`/api/visual/proficiency?notebook_id=${currentNid}`);
+    if (!r.success) return;
+    destroy('prof');
+    const colors = ['#bdbdbd', '#ef9a9a', '#ffcc80', '#fff59d', '#a5d6a7', '#81c784'];
+    charts.prof = new Chart(document.getElementById('chartProficiency'), {
+        type: 'bar',
+        data: {
+            labels: r.data.labels,
+            datasets: [{
+                label: '单词数',
+                data: r.data.values,
+                backgroundColor: colors,
+                borderRadius: 6,
+            }],
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+                y: { beginAtZero: true, ticks: { precision: 0 } },
+            },
+        },
+    });
+}
+
+async function loadTrend() {
+    const days = parseInt(document.getElementById('rangeSelect').value || 30);
+    const r = await api(`/api/visual/trend?notebook_id=${currentNid}&days=${days}`);
+    if (!r.success) return;
+    destroy('trend');
+    charts.trend = new Chart(document.getElementById('chartTrend'), {
+        data: {
+            labels: r.data.labels,
+            datasets: [
+                {
+                    type: 'bar',
+                    label: '新词',
+                    data: r.data.new_count,
+                    backgroundColor: palette.new,
+                    yAxisID: 'y',
+                    borderRadius: 4,
+                    stack: 'count',
+                },
+                {
+                    type: 'bar',
+                    label: '复习',
+                    data: r.data.review_count,
+                    backgroundColor: palette.learning,
+                    yAxisID: 'y',
+                    borderRadius: 4,
+                    stack: 'count',
+                },
+                {
+                    type: 'line',
+                    label: '正确率(%)',
+                    data: r.data.accuracy,
+                    borderColor: palette.danger,
+                    backgroundColor: 'rgba(231,76,60,0.15)',
+                    tension: 0.3,
+                    yAxisID: 'y1',
+                    spanGaps: true,
+                    pointRadius: 3,
+                    fill: false,
+                },
+            ],
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: { legend: { position: 'bottom' } },
+            scales: {
+                y: { beginAtZero: true, position: 'left', stacked: true, title: { display: true, text: '次数' } },
+                y1: { beginAtZero: true, max: 100, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: '正确率 %' } },
+            },
+        },
+    });
+}
+
+async function loadHardest() {
+    const r = await api(`/api/visual/hardest?notebook_id=${currentNid}&limit=10`);
+    if (!r.success) return;
+    const list = document.getElementById('hardestList');
+    if (!r.data.length) {
+        list.innerHTML = '<div class="empty">🎉 还没有错过的词,继续保持!</div>';
+        return;
+    }
+    list.innerHTML = r.data.map((w, i) => `
+        <div class="hardest-row">
+            <div class="rank">${i + 1}</div>
+            <div class="word-info">
+                <div class="hw">${escapeHtml(w.word)} ${speakBtn(w.word)}</div>
+                <div class="hw-sub">
+                    ${currentNid === 0 ? `<span class="tag-mini">${escapeHtml(w.notebook_name || '')}</span>` : ''}
+                    熟练度 ${'★'.repeat(w.proficiency)}${'☆'.repeat(5 - (w.proficiency || 0))}
+                    · 状态 ${statusLabel(w.status)}
+                </div>
+            </div>
+            <div class="metric">
+                <div class="m-wrong">❌ ${w.wrong_count}</div>
+                <div class="m-right">✓ ${w.correct_count}</div>
+            </div>
+        </div>
+    `).join('');
+}
+
+function statusLabel(s) {
+    return ({ NEW: '新词', LEARNING: '学习中', REVIEW: '复习中', MASTERED: '已掌握' }[s] || s);
+}
+
+function escapeHtml(s) {
+    return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function loadCompare() {
+    const r = await api('/api/visual/notebooks_compare');
+    if (!r.success) return;
+    destroy('cmp');
+    const labels = r.data.map(x => x.name);
+    charts.cmp = new Chart(document.getElementById('chartCompare'), {
+        type: 'bar',
+        data: {
+            labels,
+            datasets: [
+                {
+                    label: '总词数',
+                    data: r.data.map(x => x.total),
+                    backgroundColor: palette.accent,
+                    yAxisID: 'y',
+                    borderRadius: 4,
+                },
+                {
+                    label: '已掌握',
+                    data: r.data.map(x => x.mastered),
+                    backgroundColor: palette.mastered,
+                    yAxisID: 'y',
+                    borderRadius: 4,
+                },
+                {
+                    type: 'line',
+                    label: '正确率(%)',
+                    data: r.data.map(x => x.accuracy),
+                    borderColor: palette.danger,
+                    backgroundColor: 'rgba(231,76,60,0.15)',
+                    tension: 0.3,
+                    yAxisID: 'y1',
+                    pointRadius: 4,
+                    fill: false,
+                },
+            ],
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: { legend: { position: 'bottom' } },
+            scales: {
+                y: { beginAtZero: true, position: 'left', title: { display: true, text: '词数' } },
+                y1: { beginAtZero: true, max: 100, position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: '正确率 %' } },
+            },
+        },
+    });
+}
+
+init();
+</script>
+{% endblock %}

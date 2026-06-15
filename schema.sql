@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS notebook_words (
     us_phonetic VARCHAR(100) DEFAULT '',
     meaning TEXT NOT NULL,
     example TEXT DEFAULT NULL,
+    context TEXT DEFAULT NULL,               -- 原文上下文(真题原句)
+    note TEXT DEFAULT NULL,                  -- 个人笔记/记忆方法/词根
 
     -- 背诵相关字段
     status VARCHAR(16) DEFAULT 'NEW',        -- NEW / LEARNING / REVIEW / MASTERED

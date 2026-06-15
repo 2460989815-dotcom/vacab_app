@@ -22,8 +22,58 @@
     <div class="form-row" style="margin-top:10px;">
         <input type="text" id="quickAdd" placeholder="直接输入单词,回车从有道云加入到当前生词本">
         <button onclick="quickAdd()">加入</button>
+        <button class="secondary" onclick="openBatch()">📥 批量导入</button>
+        <button class="secondary" onclick="goHard()">🔥 困难词专项</button>
+    </div>
+    <div class="form-row" style="margin-top:6px;">
+        <input type="text" id="wordFilter" placeholder="🔍 在本生词本中过滤(支持单词/释义/上下文)" oninput="renderWords()">
+        <select id="statusFilter" onchange="renderWords()" style="padding:10px;border:1px solid #ddd;border-radius:6px;">
+            <option value="">全部状态</option>
+            <option value="NEW">新词</option>
+            <option value="LEARNING">学习中</option>
+            <option value="REVIEW">复习中</option>
+            <option value="MASTERED">已掌握</option>
+        </select>
     </div>
     <div id="wordList" class="word-list"></div>
+</div>
+
+<!-- 批量导入弹窗 -->
+<div id="batchModal" class="modal-mask" style="display:none;" onclick="if(event.target===this) closeBatch()">
+    <div class="modal" style="width:560px;">
+        <h2 style="margin-bottom:14px;">📥 批量导入单词</h2>
+        <p style="color:#888;font-size:13px;margin-bottom:8px;">支持空格、逗号、分号、换行分隔。每个单词都会自动调用有道云补全释义和音标。</p>
+        <textarea id="batchWords" rows="6" style="width:100%;padding:10px;border:1px solid #ddd;border-radius:6px;font-size:14px;" placeholder="例如:&#10;ubiquitous, ephemeral, paradigm&#10;deliberate, scrutinize, profound"></textarea>
+        <div class="modal-row" style="margin-top:10px;">
+            <label style="width:90px;">共用上下文</label>
+            <textarea id="batchCtx" rows="2" style="flex:1;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:13px;" placeholder="(可选) 一段真题原文,所有单词将共用此上下文"></textarea>
+        </div>
+        <div style="text-align:right;margin-top:16px;">
+            <button class="secondary" onclick="closeBatch()">取消</button>
+            <button onclick="submitBatch()" id="batchSubmit">开始导入</button>
+        </div>
+    </div>
+</div>
+
+<!-- 单词笔记/上下文编辑弹窗 -->
+<div id="wordModal" class="modal-mask" style="display:none;" onclick="if(event.target===this) closeWordModal()">
+    <div class="modal" style="width:560px;">
+        <h2 style="margin-bottom:6px;" id="wmTitle">编辑单词</h2>
+        <div id="wmMeaning" style="color:#666;font-size:13px;margin-bottom:14px;"></div>
+        <div class="modal-row">
+            <label>原文上下文</label>
+            <textarea id="wmContext" rows="3" style="flex:1;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:13px;" placeholder="真题原文中的句子"></textarea>
+        </div>
+        <div class="modal-row">
+            <label>个人笔记</label>
+            <textarea id="wmNote" rows="3" style="flex:1;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:13px;" placeholder="记忆方法/词根词缀/联想"></textarea>
+        </div>
+        <div style="text-align:right;margin-top:14px;">
+            <button class="danger" onclick="resetWord()">重置进度</button>
+            <button class="secondary" onclick="closeWordModal()">取消</button>
+            <button onclick="saveWord()">保存</button>
+        </div>
+    </div>
 </div>
 
 <!-- 设置弹窗 -->
@@ -60,8 +110,14 @@
 <script>
 let notebooks = [];
 let currentNb = null;
+let currentWords = [];
+let editingWord = null;
 
 const STATUS_LABEL = { NEW: '新词', LEARNING: '学习中', REVIEW: '复习中', MASTERED: '已掌握' };
+
+function escapeHtml(s) {
+    return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 
 async function loadNotebooks() {
     notebooks = await fetchNotebooks();
@@ -179,9 +235,25 @@ async function viewNotebook(id) {
 async function loadWords() {
     if (!currentNb) return;
     const r = await api(`/api/notebooks/${currentNb.id}/words`);
-    const list = r.success ? r.data : [];
+    currentWords = r.success ? r.data : [];
+    renderWords();
+}
+
+function renderWords() {
+    const filterText = (document.getElementById('wordFilter')?.value || '').trim().toLowerCase();
+    const statusF = document.getElementById('statusFilter')?.value || '';
+    let list = currentWords;
+    if (statusF) list = list.filter(w => (w.status || 'NEW') === statusF);
+    if (filterText) {
+        list = list.filter(w =>
+            (w.word || '').toLowerCase().includes(filterText) ||
+            (w.meaning || '').toLowerCase().includes(filterText) ||
+            (w.context || '').toLowerCase().includes(filterText) ||
+            (w.note || '').toLowerCase().includes(filterText)
+        );
+    }
     if (!list.length) {
-        document.getElementById('wordList').innerHTML = '<p class="empty">该生词本暂无单词</p>';
+        document.getElementById('wordList').innerHTML = '<p class="empty">没有匹配的单词</p>';
         return;
     }
     document.getElementById('wordList').innerHTML = list.map(w => {
@@ -192,20 +264,29 @@ async function loadWords() {
         const stars = '★'.repeat(w.proficiency) + '☆'.repeat(5 - w.proficiency);
         const statusClass = (w.status || 'NEW').toLowerCase();
         const next = w.next_review_at ? `下次复习 ${w.next_review_at}` : '尚未学习';
+        const ctxBlock = w.context
+            ? `<div class="ctx-line">📖 ${escapeHtml(w.context)}</div>` : '';
+        const noteBlock = w.note
+            ? `<div class="note-line">📝 ${escapeHtml(w.note)}</div>` : '';
         return `
         <div class="word-item">
             <div class="info" style="flex:1;">
                 <div>
-                    <span class="w">${w.word}</span><span class="p">${phStr}</span>
+                    <span class="w">${escapeHtml(w.word)}</span>
+                    ${speakBtn(w.word)}
+                    <span class="p">${phStr}</span>
                     <span class="tag tag-${statusClass}">${STATUS_LABEL[w.status] || '新词'}</span>
                     <span class="tag tag-prof">${stars}</span>
                 </div>
-                <div class="m">${w.meaning.replace(/\n/g, ' / ')}</div>
+                <div class="m">${escapeHtml((w.meaning || '').replace(/\n/g, ' / '))}</div>
+                ${ctxBlock}
+                ${noteBlock}
                 <div style="color:#aaa;font-size:12px;margin-top:3px;">
                     ${next} · 复习 ${w.review_count} 次 · 对 ${w.correct_count} / 错 ${w.wrong_count}
                 </div>
             </div>
-            <div>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+                <button class="secondary" onclick="openWordModal(${w.id})">笔记</button>
                 <button class="danger" onclick="removeWord(${w.id})">移除</button>
             </div>
         </div>`;
@@ -230,6 +311,85 @@ async function quickAdd() {
     } else {
         showToast('❌ ' + (r.message || '失败'), 'error');
     }
+}
+
+// ===== 批量导入 =====
+function openBatch() {
+    if (!currentNb) { showToast('请先选择生词本', 'error'); return; }
+    document.getElementById('batchWords').value = '';
+    document.getElementById('batchCtx').value = '';
+    document.getElementById('batchModal').style.display = 'flex';
+}
+function closeBatch() {
+    document.getElementById('batchModal').style.display = 'none';
+}
+async function submitBatch() {
+    const raw = document.getElementById('batchWords').value || '';
+    const ctx = document.getElementById('batchCtx').value || '';
+    const words = raw.split(/[\s,;\n\r\t]+/).map(s => s.trim()).filter(Boolean);
+    if (!words.length) { showToast('请输入至少一个单词', 'error'); return; }
+    const btn = document.getElementById('batchSubmit');
+    btn.disabled = true; btn.textContent = `导入中 (${words.length})...`;
+    const r = await api(`/api/notebooks/${currentNb.id}/words/batch`, {
+        method: 'POST', body: JSON.stringify({ words, context: ctx })
+    });
+    btn.disabled = false; btn.textContent = '开始导入';
+    if (r.success) {
+        showToast('✅ ' + r.data.summary, 'success', 3000);
+        closeBatch();
+        loadWords();
+        loadNotebooks();
+    } else {
+        showToast('❌ ' + (r.message || '导入失败'), 'error');
+    }
+}
+
+// ===== 单词笔记编辑 =====
+function openWordModal(wid) {
+    const w = currentWords.find(x => x.id === wid);
+    if (!w) return;
+    editingWord = w;
+    document.getElementById('wmTitle').textContent = `🔖 ${w.word}`;
+    document.getElementById('wmMeaning').textContent = (w.meaning || '').replace(/\n/g, ' / ');
+    document.getElementById('wmContext').value = w.context || '';
+    document.getElementById('wmNote').value = w.note || '';
+    document.getElementById('wordModal').style.display = 'flex';
+}
+function closeWordModal() {
+    document.getElementById('wordModal').style.display = 'none';
+    editingWord = null;
+}
+async function saveWord() {
+    if (!editingWord) return;
+    const ctx = document.getElementById('wmContext').value;
+    const note = document.getElementById('wmNote').value;
+    const r = await api('/api/words/' + editingWord.id, {
+        method: 'PUT',
+        body: JSON.stringify({ context: ctx, note: note })
+    });
+    if (r.success) {
+        showToast('✅ 已保存', 'success');
+        closeWordModal();
+        loadWords();
+    } else { showToast('❌ ' + (r.message || '保存失败'), 'error'); }
+}
+async function resetWord() {
+    if (!editingWord) return;
+    if (!confirm('确认重置该单词的背诵进度?(熟练度归零,重新作为新词)')) return;
+    const r = await api('/api/words/' + editingWord.id, {
+        method: 'PUT', body: JSON.stringify({ reset: true })
+    });
+    if (r.success) {
+        showToast('✅ 已重置进度', 'success');
+        closeWordModal();
+        loadWords();
+        loadNotebooks();
+    }
+}
+
+function goHard() {
+    if (!currentNb) { showToast('请先选择生词本', 'error'); return; }
+    location.href = '/review?notebook_id=' + currentNb.id + '&mode=hard';
 }
 
 async function removeWord(wid) {

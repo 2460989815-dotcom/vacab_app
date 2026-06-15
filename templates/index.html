@@ -52,9 +52,10 @@ function renderResult(d) {
     const ph = phoneticHtml.length ? phoneticHtml.join(' &nbsp; ') : (d.phonetic || '');
     document.getElementById('result').innerHTML = `
         <div class="word-result">
-            <div><span class="word">${d.word}</span><span class="phonetic">${ph}</span></div>
+            <div><span class="word">${d.word}</span> ${speakBtn(d.word)}<span class="phonetic">${ph}</span></div>
             <div class="meaning">${d.meaning}</div>
             ${d.example ? `<div class="example">${d.example}</div>` : ''}
+            <textarea id="ctxInput" class="ctx-input" placeholder="(可选) 粘贴真题原句作为上下文,加入后背诵时可挖空显示" rows="2"></textarea>
             <div class="actions">
                 <select id="nbSelect">${opts || '<option value="">(无,请先创建)</option>'}</select>
                 <button class="success" onclick="addToNotebook()">加入生词本</button>
@@ -68,16 +69,17 @@ async function addToNotebook() {
     const sel = document.getElementById('nbSelect');
     const nid = sel.value;
     const nbName = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '';
+    const ctx = (document.getElementById('ctxInput')?.value || '').trim();
     if (!nid) { showToast('请先在「生词本」页面创建一个生词本', 'error'); return; }
     const btn = document.querySelector('#result button.success');
     if (btn) { btn.disabled = true; btn.textContent = '加入中...'; }
     const r = await api(`/api/notebooks/${nid}/words`, {
         method: 'POST',
-        body: JSON.stringify({ word: lastWord.word })
+        body: JSON.stringify({ word: lastWord.word, context: ctx })
     });
     if (btn) { btn.disabled = false; btn.textContent = '加入生词本'; }
     if (r.success) {
-        showToast(`✅ 已加入「${nbName}」:${lastWord.word}`, 'success');
+        showToast(`✅ 已加入「${nbName}」:${lastWord.word}${ctx ? ' (含上下文)' : ''}`, 'success');
         await loadNotebooks();
     } else {
         showToast('❌ ' + (r.message || '加入失败'), 'error');

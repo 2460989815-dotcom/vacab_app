@@ -12,6 +12,8 @@
         <a href="/" class="{% if active=='search' %}active{% endif %}">单词搜索</a>
         <a href="/notebooks" class="{% if active=='notebook' %}active{% endif %}">生词本</a>
         <a href="/review" class="{% if active=='review' %}active{% endif %}">背诵</a>
+        <a href="/calendar" class="{% if active=='calendar' %}active{% endif %}">打卡</a>
+        <a href="/stats" class="{% if active=='stats' %}active{% endif %}">数据</a>
     </nav>
     <div class="container">
         {% block content %}{% endblock %}
